@@ -17,17 +17,6 @@
   "content_scripts": [
     {
       "matches": [
-        "https://*.youku.com/*",
-        "https://*.iqiyi.com/*",
-        "https://*.qq.com/*",
-        "https://*.bilibili.com/*",
-        "https://*.youtube.com/*",
-        "https://*.vidhub.me/*",
-        "https://*.douyin.com/*",
-        "https://*.jjwu.net/*",
-        "https://*.toutiao.com/*",
-        "https://*.vidhub1.cc/*",
-        "https://*.ixigua.com/*",
         "https://*/*"
       ],
       "js": [

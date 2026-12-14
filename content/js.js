@@ -1,263 +1,391 @@
-//页面上添加右侧图标
-const MODEL_HEIGHT = 70; // 遮幕的高度
+(() => {
+    if (globalThis.__shuguaSubtitlesModel?.ready) return;
 
-// 定位遮幕的函数（根据 video 或窗口）
-function positionModal(modal, callback) {
-    const currentUrl = window.location.href;
-    const videoElement = document.querySelector('video');
+    const MODAL_ID = 'shugua-subtitles-model-modal';
+    const MOVE_ID = 'shugua-subtitles-model-move';
+    const MODEL_HEIGHT = 70;
 
-    // 尝试从本地存储恢复位置
-    chrome.storage.local.get([currentUrl], function(result) {
-        let modalPosition;
+    const api = globalThis.__shuguaSubtitlesModel || {};
+    globalThis.__shuguaSubtitlesModel = api;
 
-        if (result[currentUrl]) {
-            // 使用保存的位置
-            modalPosition = result[currentUrl];
-            console.log('从本地存储恢复位置:', modalPosition);
-        } else if (videoElement) {
-            // 有 video 元素，使用 video 定位
-            // getBoundingClientRect 返回的是相对视口的坐标，叠加滚动偏移转换为相对页面的绝对坐标
-            const videoPosition = videoElement.getBoundingClientRect();
-            const videoHeight = videoElement.offsetHeight;
-            modalPosition = {
-                left: videoPosition.left + window.scrollX + videoPosition.width * 5 / 200,
-                width: videoPosition.width * 95 / 100,
-                top: videoPosition.top + window.scrollY + videoHeight - MODEL_HEIGHT - 50
-            };
-            console.log('使用 video 元素定位:', modalPosition);
-        } else {
-            // 没有 video 元素，使用浏览器可视窗口底部定位
-            // 叠加滚动偏移，使弹窗定位到当前可视区域底部对应的页面绝对坐标
-            const windowWidth = window.innerWidth;
-            const windowHeight = window.innerHeight;
-            modalPosition = {
-                left: windowWidth * 0.05 + window.scrollX,
-                width: windowWidth * 0.9,
-                top: windowHeight - MODEL_HEIGHT - 50 + window.scrollY
-            };
-            console.log('无 video 元素，使用窗口底部定位:', modalPosition);
-        }
+    let modalRef = null;
+    let positionToken = 0;
+    let followState = null;
 
-        // 设置 modal 的位置
-        modal.style.left = modalPosition.left + 'px';
-        modal.style.top = modalPosition.top + 'px';
-        modal.style.width = modalPosition.width + 'px';
-        modal.style.height = MODEL_HEIGHT + 'px';
+    function isUsableSaved(saved) {
+        if (!saved) return false;
+        const left = Number(saved.left);
+        const top = Number(saved.top);
+        const width = Number(saved.width);
+        return Number.isFinite(left) && Number.isFinite(top) && Number.isFinite(width) && width >= 20;
+    }
 
-        // 标记已定位
-        modal.dataset.positioned = 'true';
-
-        if (callback) callback();
-    });
-}
-
-function AddMenu() {
-    const html = `<shugua-subtitles-model class="shugua-subtitles-model-modal" id="shugua-subtitles-model-modal" >
-                    <shugua-subtitles-model class="shugua-subtitles-model-move" id="shugua-subtitles-model-move"></shugua-subtitles-model>
-                  </shugua-subtitles-model>
-                  `;
-
-    // 确保在body最底部插入
-    if (document.body) {
-        const existingModal = document.getElementById("shugua-subtitles-model-modal");
-        if (existingModal) existingModal.remove();
-
-        document.body.insertAdjacentHTML('beforeend', html);
-        console.log('HTML 已插入到 body 底部');
-    } else {
-        console.log('body 元素不存在，等待 body 加载');
-        const observer = new MutationObserver((mutations, obs) => {
-            if (document.body) {
-                obs.disconnect();
-                document.body.insertAdjacentHTML('beforeend', html);
-                console.log('HTML 已插入到 body 底部（延迟插入）');
+    function findLargestVideo() {
+        let best = null;
+        const consider = (video) => {
+            if (!video || String(video.tagName).toUpperCase() !== 'VIDEO') return;
+            let area = 0;
+            try {
+                const rect = video.getBoundingClientRect();
+                area = Math.max(0, rect.width) * Math.max(0, rect.height);
+            } catch (error) {
+                area = 0;
             }
-        });
-
-        observer.observe(document.documentElement, {
-            childList: true,
-            subtree: true
-        });
-    }
-
-    console.log('init modal sdk ...');
-
-    const modal = document.querySelector('.shugua-subtitles-model-modal');
-
-    // 先检查是否已有 video 元素
-    const videoElement = document.querySelector('video');
-    if (videoElement) {
-        // 已有 video，直接定位
-        positionModal(modal);
-    } else {
-        // 没有 video，使用 MutationObserver 等待 video 出现
-        const observer = new MutationObserver((mutations, obs) => {
-            const videoElement = document.querySelector('video');
-            if (videoElement) {
-                obs.disconnect();
-                console.log('检测到 video 元素出现');
-                positionModal(modal);
-            }
-        });
-
-        observer.observe(document.body, {
-            childList: true,
-            subtree: true
-        });
-    }
-}
-
-function dragElement(elmnt) {
-    var pos1 = 0, pos2 = 0, pos3 = 0, pos4 = 0;
-
-
-    function dragMouseDown(e) {
-        e = e || window.event;
-        // get the mouse cursor position at startup:
-        pos3 = e.clientX;
-        pos4 = e.clientY;
-        document.onmouseup = closeDragElement;
-        // call a function whenever the cursor moves:
-        document.onmousemove = elementDrag;
-    }
-
-    function elementDrag(e) {
-        e = e || window.event;
-        // calculate the new cursor position:
-        pos1 = pos3 - e.clientX;
-        pos2 = pos4 - e.clientY;
-        pos3 = e.clientX;
-        pos4 = e.clientY;
-        // 基于已设置的样式值计算（绝对定位坐标，相对页面），避免 offsetTop/offsetLeft
-        // 受定位祖先影响导致拖动起跳
-        const curTop = parseInt(elmnt.style.top) || 0;
-        const curLeft = parseInt(elmnt.style.left) || 0;
-        // set the element's new position:
-        elmnt.style.top = (curTop - pos2) + "px";
-        elmnt.style.left = (curLeft - pos1) + "px";
-    }
-
-    function closeDragElement() {
-        /* stop moving when mouse button is released:*/
-        document.onmouseup = null;
-        document.onmousemove = null;
-        
-        // 保存当前位置到本地存储
-        const currentUrl = window.location.href;
-        const modalPosition = {
-            left: parseInt(elmnt.style.left),
-            top: parseInt(elmnt.style.top),
-            width: parseInt(elmnt.style.width)
+            if (!best || area > best.area) best = { video, area };
         };
-        
-        chrome.storage.local.set({[currentUrl]: modalPosition}, function() {
-            console.log('位置已保存到本地存储:', modalPosition);
+        const visit = (root) => {
+            if (!root || !root.querySelectorAll) return;
+            root.querySelectorAll('video').forEach(consider);
+            root.querySelectorAll('*').forEach((el) => {
+                if (el.shadowRoot) visit(el.shadowRoot);
+            });
+        };
+        try {
+            visit(document);
+        } catch (error) {
+            console.error('查找视频失败:', error.message);
+        }
+        return best;
+    }
+
+    function geometryFromVideo(video) {
+        const rect = video.getBoundingClientRect();
+        if (rect.width < 20 || rect.height < 20) return null;
+        return {
+            left: rect.left + window.scrollX + rect.width * 5 / 200,
+            width: rect.width * 95 / 100,
+            top: rect.top + window.scrollY + rect.height - MODEL_HEIGHT - 50
+        };
+    }
+
+    function geometryFromWindow() {
+        const windowWidth = window.innerWidth || document.documentElement.clientWidth || 800;
+        const windowHeight = window.innerHeight || document.documentElement.clientHeight || 600;
+        return {
+            left: windowWidth * 0.05 + window.scrollX,
+            width: Math.max(windowWidth * 0.9, 160),
+            top: windowHeight - MODEL_HEIGHT - 50 + window.scrollY
+        };
+    }
+
+    function applyGeometry(modal, pos) {
+        modal.style.left = Number(pos.left) + 'px';
+        modal.style.top = Number(pos.top) + 'px';
+        modal.style.width = Number(pos.width) + 'px';
+        modal.style.height = MODEL_HEIGHT + 'px';
+    }
+
+    function stopFollow() {
+        if (followState && followState.observer) followState.observer.disconnect();
+        followState = null;
+    }
+
+    function follow(modal, video) {
+        stopFollow();
+        const update = () => {
+            if (!followState || followState.video !== video) return;
+            if (modal.dataset.userMoved === 'true' || modal.dataset.dragging === 'true') return;
+            if (modal.style.display !== 'block') return;
+            if (!video.isConnected) {
+                modal.dataset.needsVideo = 'true';
+                modal.dataset.positioned = 'false';
+                stopFollow();
+                return;
+            }
+            const pos = geometryFromVideo(video);
+            if (!pos) return;
+            applyGeometry(modal, pos);
+            modal.dataset.positioned = 'true';
+            modal.dataset.needsVideo = 'false';
+        };
+        let observer = null;
+        if (window.ResizeObserver) {
+            observer = new ResizeObserver(update);
+            observer.observe(video);
+        }
+        followState = { modal, video, observer, update };
+        update();
+    }
+
+    function readSaved(url, callback) {
+        try {
+            chrome.storage.local.get([url], (result) => {
+                if (chrome.runtime.lastError) {
+                    callback(null);
+                    return;
+                }
+                callback(result ? result[url] : null);
+            });
+        } catch (error) {
+            callback(null);
+        }
+    }
+
+    function resolvePosition(modal) {
+        const token = ++positionToken;
+        readSaved(window.location.href, (saved) => {
+            if (token !== positionToken) return;
+            if (modal.style.display !== 'block') return;
+            if (modal.dataset.userMoved === 'true' || modal.dataset.dragging === 'true') return;
+
+            if (isUsableSaved(saved)) {
+                applyGeometry(modal, saved);
+                modal.dataset.positioned = 'true';
+                modal.dataset.needsVideo = 'false';
+                stopFollow();
+                return;
+            }
+
+            const found = findLargestVideo();
+            const pos = found && geometryFromVideo(found.video);
+            if (pos) {
+                applyGeometry(modal, pos);
+                modal.dataset.positioned = 'true';
+                modal.dataset.needsVideo = 'false';
+                follow(modal, found.video);
+                return;
+            }
+
+            if (modal.dataset.positioned === 'true') return;
+            applyGeometry(modal, geometryFromWindow());
+            modal.dataset.needsVideo = 'true';
+            if (found) follow(modal, found.video);
         });
     }
 
-    if (document.getElementById("shugua-subtitles-model-move")) {
-        /* if present, the header is where you move the DIV from:*/
-        document.getElementById("shugua-subtitles-model-move").onmousedown = dragMouseDown;
-    } else {
-        /* otherwise, move the DIV from anywhere inside the DIV:*/
-        elmnt.onmousedown = dragMouseDown;
-    }
-}
+    function bindDrag(elmnt) {
+        if (elmnt.dataset.dragBound === 'true') return;
+        elmnt.dataset.dragBound = 'true';
 
-// 确保 modal 始终在最高层级
-function ensureTopLayer() {
-    const modal = document.getElementById("shugua-subtitles-model-modal");
-    if (!modal || modal.style.display === "none" || modal.style.display === "") {
-        return; // modal 不存在或未显示时不处理
-    }
+        let pos1 = 0, pos2 = 0, pos3 = 0, pos4 = 0;
 
-    // 遍历页面所有元素，找到最高的 z-index
-    let maxZ = 0;
-    const allElements = document.querySelectorAll('*');
-    allElements.forEach(el => {
-        if (el === modal || el.closest('#shugua-subtitles-model-modal')) return; // 跳过 modal 自身
-        const z = parseInt(window.getComputedStyle(el).zIndex);
-        if (!isNaN(z) && z > maxZ) {
-            maxZ = z;
+        function dragMouseDown(e) {
+            e = e || window.event;
+            e.preventDefault();
+            e.stopPropagation();
+            pos3 = e.clientX;
+            pos4 = e.clientY;
+            elmnt.dataset.dragging = 'true';
+            document.onmouseup = closeDragElement;
+            document.onmousemove = elementDrag;
         }
-    });
 
-    // 设置 modal 的 z-index 比最高的还高
-    const newZ = Math.min(maxZ + 10, 2147483647);
-    if (parseInt(modal.style.zIndex) !== newZ) {
-        modal.style.zIndex = newZ;
-        console.log('更新 modal z-index:', newZ);
-    }
-}
+        function elementDrag(e) {
+            e = e || window.event;
+            e.preventDefault();
+            elmnt.dataset.userMoved = 'true';
+            stopFollow();
+            pos1 = pos3 - e.clientX;
+            pos2 = pos4 - e.clientY;
+            pos3 = e.clientX;
+            pos4 = e.clientY;
+            const curTop = parseInt(elmnt.style.top, 10) || 0;
+            const curLeft = parseInt(elmnt.style.left, 10) || 0;
+            elmnt.style.top = (curTop - pos2) + 'px';
+            elmnt.style.left = (curLeft - pos1) + 'px';
+        }
 
-// 定时检测，确保始终在最上层
-setInterval(ensureTopLayer, 500);
+        function closeDragElement() {
+            document.onmouseup = null;
+            document.onmousemove = null;
+            elmnt.dataset.dragging = 'false';
+            if (elmnt.dataset.userMoved !== 'true') return;
 
-// 立即执行的日志
-console.log('=== 脚本开始加载 ===');
-
-// 将消息监听器移到最外层，确保脚本加载后立即可以接收消息
-chrome.runtime.onMessage.addListener(function(request, sender, sendResponse) {
-    if (request.action === "toggleModal") {
-        console.log('收到切换遮幕消息');
-        let modal = document.getElementById("shugua-subtitles-model-modal");
-
-        // 如果 modal 不存在，先创建它
-        if (!modal) {
-            console.log('Modal 不存在，先创建');
-            AddMenu();
-            modal = document.getElementById("shugua-subtitles-model-modal");
-            if (modal) {
-                dragElement(modal);
+            elmnt.dataset.positioned = 'true';
+            elmnt.dataset.needsVideo = 'false';
+            const modalPosition = {
+                left: parseInt(elmnt.style.left, 10) || 0,
+                top: parseInt(elmnt.style.top, 10) || 0,
+                width: parseInt(elmnt.style.width, 10) || 0
+            };
+            try {
+                chrome.storage.local.set({ [window.location.href]: modalPosition }, () => {
+                    if (chrome.runtime.lastError) console.error(chrome.runtime.lastError.message);
+                });
+            } catch (error) {
+                console.error('保存位置失败:', error.message);
             }
         }
 
-        if (modal) {
-            if (modal.style.display == "" || modal.style.display == "none") {
-                // 显示遮幕前，检查是否已定位
-                if (modal.dataset.positioned !== 'true') {
-                    console.log('遮幕未定位，进行定位');
-                    positionModal(modal, function() {
-                        console.log('显示 modal');
-                        modal.style.display = "inline";
-                        sendResponse({success: true, visible: true});
-                    });
-                    return true; // 异步响应
-                } else {
-                    console.log('显示 modal');
-                    modal.style.display = "inline";
-                }
-            } else if (modal.style.display == "inline") {
-                console.log('隐藏 modal');
-                modal.style.display = "none";
+        const handle = document.getElementById(MOVE_ID);
+        if (handle) handle.onmousedown = dragMouseDown;
+        else elmnt.onmousedown = dragMouseDown;
+
+        elmnt.addEventListener('pointerup', () => {
+            const width = parseInt(elmnt.style.width, 10) || 0;
+            const height = parseInt(elmnt.style.height, 10) || 0;
+            const prevWidth = parseInt(elmnt.dataset.downWidth || '', 10) || 0;
+            const prevHeight = parseInt(elmnt.dataset.downHeight || '', 10) || 0;
+            if ((prevWidth && width !== prevWidth) || (prevHeight && height !== prevHeight)) {
+                elmnt.dataset.userMoved = 'true';
+                elmnt.dataset.positioned = 'true';
+                elmnt.dataset.needsVideo = 'false';
+                stopFollow();
             }
-            sendResponse({success: true, visible: modal.style.display === "inline"});
-        } else {
-            sendResponse({success: false, message: "Modal not found"});
+        });
+        elmnt.addEventListener('pointerdown', () => {
+            elmnt.dataset.downWidth = String(parseInt(elmnt.style.width, 10) || 0);
+            elmnt.dataset.downHeight = String(parseInt(elmnt.style.height, 10) || 0);
+        });
+    }
+
+    function ensureModal() {
+        if (!document.body) return null;
+        if (modalRef && modalRef.isConnected) return modalRef;
+        if (modalRef) {
+            document.body.appendChild(modalRef);
+            paintModal(modalRef);
+            return modalRef;
         }
-    }
-    return true; // 保持消息通道开放
-});
 
-window.onload = function () {
-    console.log('=== 开始执行 ===');
-    console.log('window.onload 事件触发');
-    
-    // 注释掉 tip 元素的检查，改为只检查 modal
-    // if (document.getElementById("video_curtain_tip") == null) {
-    if (document.getElementById("shugua-subtitles-model-modal") == null) {
-        console.log('未找到 modal 元素，准备添加菜单');
-        AddMenu();
-    } else {
-        console.log('已存在 modal 元素');
-    }
+        const existing = document.getElementById(MODAL_ID);
+        if (existing) {
+            modalRef = existing;
+            paintModal(existing);
+            bindDrag(existing);
+            return existing;
+        }
 
-    const modal = document.getElementById("shugua-subtitles-model-modal");
-    console.log('modal 元素状态:', modal ? '存在' : '不存在');
-    if (modal) {
-        console.log('开始初始化拖拽功能');
-        dragElement(modal);
+        const html = `<shugua-subtitles-model class="shugua-subtitles-model-modal" id="${MODAL_ID}">
+                        <shugua-subtitles-model class="shugua-subtitles-model-move" id="${MOVE_ID}"></shugua-subtitles-model>
+                      </shugua-subtitles-model>`;
+        document.body.insertAdjacentHTML('beforeend', html);
+        modalRef = document.getElementById(MODAL_ID);
+        if (modalRef) {
+            paintModal(modalRef);
+            bindDrag(modalRef);
+        }
+        return modalRef;
     }
 
-    console.log('=== 初始化完成 ===');
-};
+    function paintModal(modal) {
+        modal.style.position = 'absolute';
+        modal.style.background = 'rgb(0, 0, 0)';
+        modal.style.zIndex = '2147483647';
+        modal.style.borderRadius = '10px';
+        const handle = modal.querySelector('.shugua-subtitles-model-move');
+        if (!handle) return;
+        handle.style.display = 'block';
+        handle.style.width = '100%';
+        handle.style.height = '100%';
+        handle.style.cursor = 'move';
+    }
+
+    function showModal(modal) {
+        modal.style.display = 'block';
+        modal.style.zIndex = '2147483647';
+        if (modal.dataset.userMoved === 'true') return;
+        if (modal.dataset.positioned !== 'true') {
+            const found = findLargestVideo();
+            const pos = found && geometryFromVideo(found.video);
+            applyGeometry(modal, pos || geometryFromWindow());
+            if (pos) {
+                modal.dataset.needsVideo = 'false';
+                follow(modal, found.video);
+            } else {
+                modal.dataset.needsVideo = 'true';
+                if (found) follow(modal, found.video);
+            }
+        }
+        resolvePosition(modal);
+    }
+
+    function hideModal(modal) {
+        positionToken += 1;
+        modal.style.display = 'none';
+        stopFollow();
+    }
+
+    function toggleModal() {
+        if (!document.body) {
+            const observer = new MutationObserver(() => {
+                if (!document.body) return;
+                observer.disconnect();
+                toggleModal();
+            });
+            observer.observe(document.documentElement, { childList: true, subtree: true });
+            return false;
+        }
+
+        const modal = ensureModal();
+        if (!modal) return false;
+        if (modal.style.display === 'block') {
+            hideModal(modal);
+            return false;
+        }
+        showModal(modal);
+        ensureTopLayer();
+        return true;
+    }
+
+    function ensureTopLayer() {
+        if (!modalRef || modalRef.style.display !== 'block') return;
+        if (document.body && !modalRef.isConnected) document.body.appendChild(modalRef);
+
+        if (modalRef.dataset.needsVideo === 'true' && modalRef.dataset.userMoved !== 'true' && modalRef.dataset.dragging !== 'true') {
+            const found = findLargestVideo();
+            const pos = found && geometryFromVideo(found.video);
+            if (pos) {
+                applyGeometry(modalRef, pos);
+                modalRef.dataset.positioned = 'true';
+                modalRef.dataset.needsVideo = 'false';
+                follow(modalRef, found.video);
+            }
+        }
+
+        let maxZ = 0;
+        document.querySelectorAll('*').forEach((el) => {
+            if (el === modalRef || el.closest('#' + MODAL_ID)) return;
+            const z = parseInt(window.getComputedStyle(el).zIndex, 10);
+            if (!isNaN(z) && z > maxZ) maxZ = z;
+        });
+        const newZ = Math.min(maxZ + 10, 2147483647);
+        if (parseInt(modalRef.style.zIndex, 10) !== newZ) modalRef.style.zIndex = String(newZ);
+    }
+
+    function onViewportChange() {
+        if (!followState || followState.modal.dataset.userMoved === 'true') return;
+        followState.update();
+    }
+
+    if (!api.listening) {
+        api.listening = true;
+        window.addEventListener('resize', onViewportChange);
+        document.addEventListener('fullscreenchange', onViewportChange);
+        setInterval(ensureTopLayer, 500);
+        chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
+            if (!request || request.action !== 'toggleModal') return;
+            try {
+                const visible = toggleModal();
+                sendResponse({ success: true, visible: !!visible });
+            } catch (error) {
+                sendResponse({ success: false, message: error.message });
+            }
+        });
+    }
+
+    api.describe = () => {
+        const open = !!(modalRef && modalRef.isConnected && modalRef.style.display === 'block');
+        try {
+            const found = findLargestVideo();
+            return {
+                hasVideo: !!found,
+                area: found ? found.area : 0,
+                frameArea: Math.max(0, window.innerWidth) * Math.max(0, window.innerHeight),
+                open,
+                isTop: window === window.top
+            };
+        } catch (error) {
+            return {
+                hasVideo: false,
+                area: 0,
+                frameArea: Math.max(0, window.innerWidth) * Math.max(0, window.innerHeight),
+                open,
+                isTop: window === window.top
+            };
+        }
+    };
+    api.toggle = toggleModal;
+    api.ready = true;
+    console.log('字幕遮幕脚本已加载', window.location.href);
+})();

@@ -4,6 +4,7 @@
     const MODAL_ID = 'shugua-subtitles-model-modal';
     const MOVE_ID = 'shugua-subtitles-model-move';
     const MODEL_HEIGHT = 70;
+    const TOP_Z_INDEX = '2147483647';
 
     const api = globalThis.__shuguaSubtitlesModel || {};
     globalThis.__shuguaSubtitlesModel = api;
@@ -52,9 +53,9 @@
         const rect = video.getBoundingClientRect();
         if (rect.width < 20 || rect.height < 20) return null;
         return {
-            left: rect.left + window.scrollX + rect.width * 5 / 200,
+            left: rect.left + rect.width * 5 / 200,
             width: rect.width * 95 / 100,
-            top: rect.top + window.scrollY + rect.height - MODEL_HEIGHT - 50
+            top: rect.top + rect.height - MODEL_HEIGHT - 50
         };
     }
 
@@ -62,10 +63,30 @@
         const windowWidth = window.innerWidth || document.documentElement.clientWidth || 800;
         const windowHeight = window.innerHeight || document.documentElement.clientHeight || 600;
         return {
-            left: windowWidth * 0.05 + window.scrollX,
+            left: windowWidth * 0.05,
             width: Math.max(windowWidth * 0.9, 160),
-            top: windowHeight - MODEL_HEIGHT - 50 + window.scrollY
+            top: windowHeight - MODEL_HEIGHT - 50
         };
+    }
+
+    function normalizeSavedPosition(saved) {
+        if (saved.coordSpace === 'fixed') return saved;
+        return {
+            left: Number(saved.left) - window.scrollX,
+            top: Number(saved.top) - window.scrollY,
+            width: Number(saved.width),
+            coordSpace: 'fixed'
+        };
+    }
+
+    function getMountParent() {
+        return document.documentElement || document.body;
+    }
+
+    function mountModal(modal) {
+        const parent = getMountParent();
+        if (!parent || !modal) return;
+        parent.appendChild(modal);
     }
 
     function applyGeometry(modal, pos) {
@@ -129,7 +150,7 @@
             if (modal.dataset.userMoved === 'true' || modal.dataset.dragging === 'true') return;
 
             if (isUsableSaved(saved)) {
-                applyGeometry(modal, saved);
+                applyGeometry(modal, normalizeSavedPosition(saved));
                 modal.dataset.positioned = 'true';
                 modal.dataset.needsVideo = 'false';
                 stopFollow();
@@ -196,7 +217,8 @@
             const modalPosition = {
                 left: parseInt(elmnt.style.left, 10) || 0,
                 top: parseInt(elmnt.style.top, 10) || 0,
-                width: parseInt(elmnt.style.width, 10) || 0
+                width: parseInt(elmnt.style.width, 10) || 0,
+                coordSpace: 'fixed'
             };
             try {
                 chrome.storage.local.set({ [window.location.href]: modalPosition }, () => {
@@ -230,10 +252,10 @@
     }
 
     function ensureModal() {
-        if (!document.body) return null;
+        if (!getMountParent()) return null;
         if (modalRef && modalRef.isConnected) return modalRef;
         if (modalRef) {
-            document.body.appendChild(modalRef);
+            mountModal(modalRef);
             paintModal(modalRef);
             return modalRef;
         }
@@ -241,15 +263,16 @@
         const existing = document.getElementById(MODAL_ID);
         if (existing) {
             modalRef = existing;
+            mountModal(existing);
             paintModal(existing);
             bindDrag(existing);
             return existing;
         }
 
-        const html = `<shugua-subtitles-model class="shugua-subtitles-model-modal" id="${MODAL_ID}">
+        const html = `<shugua-subtitles-model class="shugua-subtitles-model-modal" id="${MODAL_ID}" popover="manual">
                         <shugua-subtitles-model class="shugua-subtitles-model-move" id="${MOVE_ID}"></shugua-subtitles-model>
                       </shugua-subtitles-model>`;
-        document.body.insertAdjacentHTML('beforeend', html);
+        getMountParent().insertAdjacentHTML('beforeend', html);
         modalRef = document.getElementById(MODAL_ID);
         if (modalRef) {
             paintModal(modalRef);
@@ -259,10 +282,13 @@
     }
 
     function paintModal(modal) {
-        modal.style.position = 'absolute';
+        modal.style.setProperty('position', 'fixed', 'important');
         modal.style.background = 'rgb(0, 0, 0)';
-        modal.style.zIndex = '2147483647';
+        modal.style.setProperty('z-index', TOP_Z_INDEX, 'important');
         modal.style.borderRadius = '10px';
+        if (!modal.hasAttribute('popover') && typeof modal.showPopover === 'function') {
+            modal.setAttribute('popover', 'manual');
+        }
         const handle = modal.querySelector('.shugua-subtitles-model-move');
         if (!handle) return;
         handle.style.display = 'block';
@@ -272,9 +298,13 @@
     }
 
     function showModal(modal) {
+        mountModal(modal);
         modal.style.display = 'block';
-        modal.style.zIndex = '2147483647';
-        if (modal.dataset.userMoved === 'true') return;
+        promoteTopLayer(modal);
+        if (modal.dataset.userMoved === 'true') {
+            scheduleTopLayerBurst();
+            return;
+        }
         if (modal.dataset.positioned !== 'true') {
             const found = findLargestVideo();
             const pos = found && geometryFromVideo(found.video);
@@ -288,18 +318,55 @@
             }
         }
         resolvePosition(modal);
+        scheduleTopLayerBurst();
     }
 
     function hideModal(modal) {
         positionToken += 1;
+        dismissPopover(modal);
         modal.style.display = 'none';
         stopFollow();
     }
 
+    function dismissPopover(modal) {
+        if (!modal || typeof modal.hidePopover !== 'function') return;
+        try {
+            modal.hidePopover();
+        } catch (error) {
+            // 未打开时 hidePopover 会抛错，可忽略。
+        }
+    }
+
+    function promoteTopLayer(modal) {
+        if (!modal) return;
+        mountModal(modal);
+        modal.style.setProperty('position', 'fixed', 'important');
+        modal.style.setProperty('z-index', TOP_Z_INDEX, 'important');
+        if (typeof modal.showPopover === 'function') {
+            try {
+                modal.showPopover();
+            } catch (error) {
+                // 已在 top layer 时重复 show 可能失败，继续靠 z-index / DOM 顺序兜底。
+            }
+        }
+    }
+
+    function scheduleTopLayerBurst() {
+        const delays = [0, 80, 200, 500];
+        delays.forEach((ms) => {
+            setTimeout(() => ensureTopLayer(), ms);
+        });
+        if (typeof requestAnimationFrame === 'function') {
+            requestAnimationFrame(() => {
+                requestAnimationFrame(() => ensureTopLayer());
+            });
+        }
+    }
+
     function toggleModal() {
-        if (!document.body) {
+        if (!getMountParent()) {
             const observer = new MutationObserver(() => {
-                if (!document.body) return;
+                if (!getMountParent()) return;
                 observer.disconnect();
                 toggleModal();
             });
@@ -314,13 +381,12 @@
             return false;
         }
         showModal(modal);
-        ensureTopLayer();
         return true;
     }
 
     function ensureTopLayer() {
         if (!modalRef || modalRef.style.display !== 'block') return;
-        if (document.body && !modalRef.isConnected) document.body.appendChild(modalRef);
+        promoteTopLayer(modalRef);
 
         if (modalRef.dataset.needsVideo === 'true' && modalRef.dataset.userMoved !== 'true' && modalRef.dataset.dragging !== 'true') {
             const found = findLargestVideo();
@@ -332,15 +398,6 @@
                 follow(modalRef, found.video);
             }
         }
-
-        let maxZ = 0;
-        document.querySelectorAll('*').forEach((el) => {
-            if (el === modalRef || el.closest('#' + MODAL_ID)) return;
-            const z = parseInt(window.getComputedStyle(el).zIndex, 10);
-            if (!isNaN(z) && z > maxZ) maxZ = z;
-        });
-        const newZ = Math.min(maxZ + 10, 2147483647);
-        if (parseInt(modalRef.style.zIndex, 10) !== newZ) modalRef.style.zIndex = String(newZ);
     }
 
     function onViewportChange() {
@@ -386,6 +443,7 @@
         }
     };
     api.toggle = toggleModal;
+    api.ensureTopLayer = ensureTopLayer;
     api.ready = true;
     console.log('字幕遮幕脚本已加载', window.location.href);
 })();

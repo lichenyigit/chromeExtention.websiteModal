@@ -76,7 +76,9 @@ async function toggleFrame(tabId, frameId) {
         world: 'ISOLATED',
         func: () => {
             const api = globalThis.__shuguaSubtitlesModel;
-            if (api) api.toggle();
+            if (!api || !api.toggle) return;
+            const visible = api.toggle();
+            if (visible && api.ensureTopLayer) api.ensureTopLayer();
         }
     });
 }

@@ -22,10 +22,10 @@
 .shugua-subtitles-model-modal {
     display: none;
     float: left;
-    position: absolute;
+    position: fixed !important;
     min-width: 20px;
     min-height: 10px;
-    z-index: 2147483647;
+    z-index: 2147483647 !important;
     resize: both;
     overflow: auto;
     background-color: rgb(0, 0, 0);

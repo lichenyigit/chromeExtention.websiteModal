@@ -4,6 +4,8 @@
     const MODAL_ID = 'shugua-subtitles-model-modal';
     const MOVE_ID = 'shugua-subtitles-model-move';
     const MODEL_HEIGHT = 70;
+    const MIN_WIDTH = 20;
+    const MIN_HEIGHT = 10;
     const TOP_Z_INDEX = '2147483647';
 
     const api = globalThis.__shuguaSubtitlesModel || {};
@@ -12,13 +14,14 @@
     let modalRef = null;
     let positionToken = 0;
     let followState = null;
+    let drag = null;
 
     function isUsableSaved(saved) {
         if (!saved) return false;
         const left = Number(saved.left);
         const top = Number(saved.top);
         const width = Number(saved.width);
-        return Number.isFinite(left) && Number.isFinite(top) && Number.isFinite(width) && width >= 20;
+        return Number.isFinite(left) && Number.isFinite(top) && Number.isFinite(width) && width >= MIN_WIDTH;
     }
 
     function findLargestVideo() {
@@ -52,10 +55,12 @@
     function geometryFromVideo(video) {
         const rect = video.getBoundingClientRect();
         if (rect.width < 20 || rect.height < 20) return null;
+        // 原生全屏控制栏会吞掉底部的 pointerdown，自动定位时给它留出空间。
+        const bottomGap = document.fullscreenElement === video ? 80 : 50;
         return {
             left: rect.left + rect.width * 5 / 200,
             width: rect.width * 95 / 100,
-            top: rect.top + rect.height - MODEL_HEIGHT - 50
+            top: rect.bottom - MODEL_HEIGHT - bottomGap
         };
     }
 
@@ -75,25 +80,33 @@
             left: Number(saved.left) - window.scrollX,
             top: Number(saved.top) - window.scrollY,
             width: Number(saved.width),
+            height: saved.height,
             coordSpace: 'fixed'
         };
     }
 
     function getMountParent() {
+        // 全屏容器外的 popover 虽然可见，却收不到点击。原生 video 等元素不渲染子节点。
+        const fullscreen = document.fullscreenElement;
+        if (fullscreen && !fullscreen.matches('video, audio, iframe, canvas, img, object, embed')) {
+            return fullscreen;
+        }
         return document.documentElement || document.body;
     }
 
     function mountModal(modal) {
         const parent = getMountParent();
-        if (!parent || !modal) return;
+        // 即使父节点相同，appendChild 也会先移除元素，打断进行中的拖拽。
+        if (!parent || !modal || modal.parentNode === parent) return;
         parent.appendChild(modal);
     }
 
     function applyGeometry(modal, pos) {
         modal.style.left = Number(pos.left) + 'px';
         modal.style.top = Number(pos.top) + 'px';
-        modal.style.width = Number(pos.width) + 'px';
-        modal.style.height = MODEL_HEIGHT + 'px';
+        modal.style.width = Math.max(MIN_WIDTH, Number(pos.width)) + 'px';
+        const height = Number(pos.height);
+        modal.style.height = (Number.isFinite(height) && height >= MIN_HEIGHT ? height : MODEL_HEIGHT) + 'px';
     }
 
     function stopFollow() {
@@ -105,7 +118,7 @@
         stopFollow();
         const update = () => {
             if (!followState || followState.video !== video) return;
-            if (modal.dataset.userMoved === 'true' || modal.dataset.dragging === 'true') return;
+            if (modal.dataset.userMoved === 'true' || drag) return;
             if (modal.style.display !== 'block') return;
             if (!video.isConnected) {
                 modal.dataset.needsVideo = 'true';
@@ -147,7 +160,7 @@
         readSaved(window.location.href, (saved) => {
             if (token !== positionToken) return;
             if (modal.style.display !== 'block') return;
-            if (modal.dataset.userMoved === 'true' || modal.dataset.dragging === 'true') return;
+            if (modal.dataset.userMoved === 'true' || drag) return;
 
             if (isUsableSaved(saved)) {
                 applyGeometry(modal, normalizeSavedPosition(saved));
@@ -174,81 +187,93 @@
         });
     }
 
-    function bindDrag(elmnt) {
-        if (elmnt.dataset.dragBound === 'true') return;
-        elmnt.dataset.dragBound = 'true';
+    function finishDrag() {
+        if (!drag) return;
+        const { modal, target, pointerId, changed } = drag;
+        drag = null;
+        if (target.hasPointerCapture(pointerId)) target.releasePointerCapture(pointerId);
+        if (!changed) return;
 
-        let pos1 = 0, pos2 = 0, pos3 = 0, pos4 = 0;
+        const position = {
+            left: parseFloat(modal.style.left),
+            top: parseFloat(modal.style.top),
+            width: parseFloat(modal.style.width),
+            height: parseFloat(modal.style.height),
+            coordSpace: 'fixed'
+        };
+        try {
+            chrome.storage.local.set({ [window.location.href]: position }, () => {
+                if (chrome.runtime.lastError) console.error(chrome.runtime.lastError.message);
+            });
+        } catch (error) {
+            console.error('保存位置失败:', error.message);
+        }
+    }
 
-        function dragMouseDown(e) {
-            e = e || window.event;
+    function bindDrag(modal) {
+        let resize = modal.querySelector('.shugua-subtitles-model-resize');
+        if (!resize) {
+            resize = document.createElement('shugua-subtitles-model');
+            resize.className = 'shugua-subtitles-model-resize';
+            modal.appendChild(resize);
+        }
+
+        function startDrag(e, target) {
+            if (drag || !e.isPrimary || e.button !== 0) return;
             e.preventDefault();
             e.stopPropagation();
-            pos3 = e.clientX;
-            pos4 = e.clientY;
-            elmnt.dataset.dragging = 'true';
-            document.onmouseup = closeDragElement;
-            document.onmousemove = elementDrag;
-        }
-
-        function elementDrag(e) {
-            e = e || window.event;
-            e.preventDefault();
-            elmnt.dataset.userMoved = 'true';
-            stopFollow();
-            pos1 = pos3 - e.clientX;
-            pos2 = pos4 - e.clientY;
-            pos3 = e.clientX;
-            pos4 = e.clientY;
-            const curTop = parseInt(elmnt.style.top, 10) || 0;
-            const curLeft = parseInt(elmnt.style.left, 10) || 0;
-            elmnt.style.top = (curTop - pos2) + 'px';
-            elmnt.style.left = (curLeft - pos1) + 'px';
-        }
-
-        function closeDragElement() {
-            document.onmouseup = null;
-            document.onmousemove = null;
-            elmnt.dataset.dragging = 'false';
-            if (elmnt.dataset.userMoved !== 'true') return;
-
-            elmnt.dataset.positioned = 'true';
-            elmnt.dataset.needsVideo = 'false';
-            const modalPosition = {
-                left: parseInt(elmnt.style.left, 10) || 0,
-                top: parseInt(elmnt.style.top, 10) || 0,
-                width: parseInt(elmnt.style.width, 10) || 0,
-                coordSpace: 'fixed'
+            target.setPointerCapture(e.pointerId);
+            drag = {
+                modal, target, pointerId: e.pointerId,
+                resizing: target === resize,
+                x: e.clientX, y: e.clientY,
+                rect: modal.getBoundingClientRect(),
+                changed: false
             };
-            try {
-                chrome.storage.local.set({ [window.location.href]: modalPosition }, () => {
-                    if (chrome.runtime.lastError) console.error(chrome.runtime.lastError.message);
-                });
-            } catch (error) {
-                console.error('保存位置失败:', error.message);
-            }
         }
 
-        const handle = document.getElementById(MOVE_ID);
-        if (handle) handle.onmousedown = dragMouseDown;
-        else elmnt.onmousedown = dragMouseDown;
+        modal.addEventListener('pointerdown', (e) => startDrag(e, e.target));
 
-        elmnt.addEventListener('pointerup', () => {
-            const width = parseInt(elmnt.style.width, 10) || 0;
-            const height = parseInt(elmnt.style.height, 10) || 0;
-            const prevWidth = parseInt(elmnt.dataset.downWidth || '', 10) || 0;
-            const prevHeight = parseInt(elmnt.dataset.downHeight || '', 10) || 0;
-            if ((prevWidth && width !== prevWidth) || (prevHeight && height !== prevHeight)) {
-                elmnt.dataset.userMoved = 'true';
-                elmnt.dataset.positioned = 'true';
-                elmnt.dataset.needsVideo = 'false';
+        // 原生视频全屏时 Chrome 将按下事件发给 video，按可见区域转交给对应的手柄。
+        window.addEventListener('pointerdown', (e) => {
+            if (e.target !== document.fullscreenElement || e.target.tagName !== 'VIDEO') return;
+            if (modal.style.display !== 'block') return;
+            const contains = (rect) => e.clientX >= rect.left && e.clientX < rect.right &&
+                e.clientY >= rect.top && e.clientY < rect.bottom;
+            if (contains(modal.getBoundingClientRect())) {
+                startDrag(e, contains(resize.getBoundingClientRect()) ? resize : modal);
+            }
+        }, true);
+
+        modal.addEventListener('pointermove', (e) => {
+            if (!drag || drag.pointerId !== e.pointerId) return;
+            e.stopPropagation();
+            const dx = e.clientX - drag.x;
+            const dy = e.clientY - drag.y;
+            if (!drag.changed) {
+                if (!dx && !dy) return;
+                drag.changed = true;
+                modal.dataset.userMoved = 'true';
+                modal.dataset.positioned = 'true';
+                modal.dataset.needsVideo = 'false';
                 stopFollow();
             }
+            const { rect } = drag;
+            if (drag.resizing) {
+                modal.style.width = Math.max(MIN_WIDTH, rect.width + dx) + 'px';
+                modal.style.height = Math.max(MIN_HEIGHT, rect.height + dy) + 'px';
+            } else {
+                modal.style.left = (rect.left + dx) + 'px';
+                modal.style.top = (rect.top + dy) + 'px';
+            }
         });
-        elmnt.addEventListener('pointerdown', () => {
-            elmnt.dataset.downWidth = String(parseInt(elmnt.style.width, 10) || 0);
-            elmnt.dataset.downHeight = String(parseInt(elmnt.style.height, 10) || 0);
-        });
+
+        for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+            modal.addEventListener(type, (e) => {
+                if (drag && drag.pointerId === e.pointerId) finishDrag();
+            });
+        }
+        window.addEventListener('blur', finishDrag);
     }
 
     function ensureModal() {
@@ -298,7 +323,6 @@
     }
 
     function showModal(modal) {
-        mountModal(modal);
         modal.style.display = 'block';
         promoteTopLayer(modal);
         if (modal.dataset.userMoved === 'true') {
@@ -322,6 +346,7 @@
     }
 
     function hideModal(modal) {
+        finishDrag();
         positionToken += 1;
         dismissPopover(modal);
         modal.style.display = 'none';
@@ -340,15 +365,15 @@
     function promoteTopLayer(modal) {
         if (!modal) return;
         mountModal(modal);
-        modal.style.setProperty('position', 'fixed', 'important');
-        modal.style.setProperty('z-index', TOP_Z_INDEX, 'important');
         if (typeof modal.showPopover === 'function') {
             try {
-                modal.showPopover();
+                if (!modal.matches(':popover-open')) modal.showPopover();
+                return;
             } catch (error) {
-                // 已在 top layer 时重复 show 可能失败，继续靠 z-index / DOM 顺序兜底。
+                // 不支持顶层显示时，靠 z-index 和 DOM 顺序兜底。
             }
         }
+        if (!drag && modal.nextElementSibling) modal.parentNode.appendChild(modal);
     }
 
     function scheduleTopLayerBurst() {
@@ -386,9 +411,11 @@
 
     function ensureTopLayer() {
         if (!modalRef || modalRef.style.display !== 'block') return;
+        if (!modalRef.isConnected) finishDrag();
+        if (drag) return;
         promoteTopLayer(modalRef);
 
-        if (modalRef.dataset.needsVideo === 'true' && modalRef.dataset.userMoved !== 'true' && modalRef.dataset.dragging !== 'true') {
+        if (modalRef.dataset.needsVideo === 'true' && modalRef.dataset.userMoved !== 'true') {
             const found = findLargestVideo();
             const pos = found && geometryFromVideo(found.video);
             if (pos) {
@@ -408,7 +435,14 @@
     if (!api.listening) {
         api.listening = true;
         window.addEventListener('resize', onViewportChange);
-        document.addEventListener('fullscreenchange', onViewportChange);
+        document.addEventListener('fullscreenchange', () => {
+            // 新进入全屏的播放器会排在已打开的 popover 上面。
+            if (!drag && modalRef && modalRef.style.display === 'block') {
+                if (document.fullscreenElement) dismissPopover(modalRef);
+                promoteTopLayer(modalRef);
+            }
+            onViewportChange();
+        });
         setInterval(ensureTopLayer, 500);
         chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
             if (!request || request.action !== 'toggleModal') return;

@@ -15,6 +15,7 @@
     let positionToken = 0;
     let followState = null;
     let drag = null;
+    let dragFrame = 0;
 
     function isUsableSaved(saved) {
         if (!saved) return false;
@@ -38,11 +39,19 @@
             if (!best || area > best.area) best = { video, area };
         };
         const visit = (root) => {
-            if (!root || !root.querySelectorAll) return;
-            root.querySelectorAll('video').forEach(consider);
-            root.querySelectorAll('*').forEach((el) => {
+            if (!root) return;
+            const walkerRoot = root.nodeType === 9 ? (root.documentElement || root.body) : root;
+            if (!walkerRoot) return;
+            if (String(walkerRoot.tagName).toUpperCase() === 'VIDEO') consider(walkerRoot);
+            if (walkerRoot.shadowRoot) visit(walkerRoot.shadowRoot);
+            const doc = walkerRoot.ownerDocument || document;
+            const walker = doc.createTreeWalker(walkerRoot, NodeFilter.SHOW_ELEMENT);
+            let el = walker.nextNode();
+            while (el) {
+                if (String(el.tagName).toUpperCase() === 'VIDEO') consider(el);
                 if (el.shadowRoot) visit(el.shadowRoot);
-            });
+                el = walker.nextNode();
+            }
         };
         try {
             visit(document);
@@ -102,6 +111,8 @@
     }
 
     function applyGeometry(modal, pos) {
+        modal.style.transform = '';
+        modal.classList.remove('shugua-subtitles-model-dragging');
         modal.style.left = Number(pos.left) + 'px';
         modal.style.top = Number(pos.top) + 'px';
         modal.style.width = Math.max(MIN_WIDTH, Number(pos.width)) + 'px';
@@ -187,18 +198,66 @@
         });
     }
 
+    function flushDragVisual() {
+        dragFrame = 0;
+        if (!drag || drag.clientX == null) return;
+        const dx = drag.clientX - drag.x;
+        const dy = drag.clientY - drag.y;
+        if (!drag.changed) {
+            if (!dx && !dy) return;
+            drag.changed = true;
+            drag.modal.dataset.userMoved = 'true';
+            drag.modal.dataset.positioned = 'true';
+            drag.modal.dataset.needsVideo = 'false';
+            stopFollow();
+        }
+        const { modal, rect } = drag;
+        if (drag.resizing) {
+            modal.style.width = Math.max(MIN_WIDTH, rect.width + dx) + 'px';
+            modal.style.height = Math.max(MIN_HEIGHT, rect.height + dy) + 'px';
+        } else {
+            // 拖动期间只改 transform，避免每次 pointermove 都触发 layout。
+            modal.style.transform = 'translate3d(' + dx + 'px,' + dy + 'px,0)';
+        }
+    }
+
+    function queueDragVisual(e) {
+        if (!drag || drag.pointerId !== e.pointerId) return;
+        drag.clientX = e.clientX;
+        drag.clientY = e.clientY;
+        if (!dragFrame) dragFrame = requestAnimationFrame(flushDragVisual);
+    }
+
+    function bakeDragPosition(state) {
+        const { modal, rect, resizing, changed } = state;
+        if (changed && !resizing && state.clientX != null) {
+            modal.style.left = (rect.left + (state.clientX - state.x)) + 'px';
+            modal.style.top = (rect.top + (state.clientY - state.y)) + 'px';
+        }
+        modal.style.transform = '';
+        modal.classList.remove('shugua-subtitles-model-dragging');
+    }
+
     function finishDrag() {
         if (!drag) return;
-        const { modal, target, pointerId, changed } = drag;
+        if (dragFrame) {
+            cancelAnimationFrame(dragFrame);
+            dragFrame = 0;
+        }
+        flushDragVisual();
+        const state = drag;
         drag = null;
-        if (target.hasPointerCapture(pointerId)) target.releasePointerCapture(pointerId);
-        if (!changed) return;
+        bakeDragPosition(state);
+        if (state.target.hasPointerCapture(state.pointerId)) {
+            state.target.releasePointerCapture(state.pointerId);
+        }
+        if (!state.changed) return;
 
         const position = {
-            left: parseFloat(modal.style.left),
-            top: parseFloat(modal.style.top),
-            width: parseFloat(modal.style.width),
-            height: parseFloat(modal.style.height),
+            left: parseFloat(state.modal.style.left),
+            top: parseFloat(state.modal.style.top),
+            width: parseFloat(state.modal.style.width),
+            height: parseFloat(state.modal.style.height),
             coordSpace: 'fixed'
         };
         try {
@@ -211,6 +270,9 @@
     }
 
     function bindDrag(modal) {
+        if (modal.dataset.dragBound === 'true') return;
+        modal.dataset.dragBound = 'true';
+
         let resize = modal.querySelector('.shugua-subtitles-model-resize');
         if (!resize) {
             resize = document.createElement('shugua-subtitles-model');
@@ -223,10 +285,13 @@
             e.preventDefault();
             e.stopPropagation();
             target.setPointerCapture(e.pointerId);
+            modal.style.transform = '';
+            modal.classList.add('shugua-subtitles-model-dragging');
             drag = {
                 modal, target, pointerId: e.pointerId,
                 resizing: target === resize,
                 x: e.clientX, y: e.clientY,
+                clientX: e.clientX, clientY: e.clientY,
                 rect: modal.getBoundingClientRect(),
                 changed: false
             };
@@ -245,34 +310,19 @@
             }
         }, true);
 
-        modal.addEventListener('pointermove', (e) => {
-            if (!drag || drag.pointerId !== e.pointerId) return;
-            e.stopPropagation();
-            const dx = e.clientX - drag.x;
-            const dy = e.clientY - drag.y;
-            if (!drag.changed) {
-                if (!dx && !dy) return;
-                drag.changed = true;
-                modal.dataset.userMoved = 'true';
-                modal.dataset.positioned = 'true';
-                modal.dataset.needsVideo = 'false';
-                stopFollow();
-            }
-            const { rect } = drag;
-            if (drag.resizing) {
-                modal.style.width = Math.max(MIN_WIDTH, rect.width + dx) + 'px';
-                modal.style.height = Math.max(MIN_HEIGHT, rect.height + dy) + 'px';
-            } else {
-                modal.style.left = (rect.left + dx) + 'px';
-                modal.style.top = (rect.top + dy) + 'px';
-            }
-        });
+        window.addEventListener('pointermove', (e) => {
+            if (!drag || drag.modal !== modal) return;
+            queueDragVisual(e);
+        }, true);
 
-        for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
-            modal.addEventListener(type, (e) => {
-                if (drag && drag.pointerId === e.pointerId) finishDrag();
-            });
+        for (const type of ['pointerup', 'pointercancel']) {
+            window.addEventListener(type, (e) => {
+                if (drag && drag.modal === modal && drag.pointerId === e.pointerId) finishDrag();
+            }, true);
         }
+        modal.addEventListener('lostpointercapture', (e) => {
+            if (drag && drag.pointerId === e.pointerId) finishDrag();
+        });
         window.addEventListener('blur', finishDrag);
     }
 
@@ -294,11 +344,16 @@
             return existing;
         }
 
-        const html = `<shugua-subtitles-model class="shugua-subtitles-model-modal" id="${MODAL_ID}" popover="manual">
-                        <shugua-subtitles-model class="shugua-subtitles-model-move" id="${MOVE_ID}"></shugua-subtitles-model>
-                      </shugua-subtitles-model>`;
-        getMountParent().insertAdjacentHTML('beforeend', html);
-        modalRef = document.getElementById(MODAL_ID);
+        const modal = document.createElement('shugua-subtitles-model');
+        modal.className = 'shugua-subtitles-model-modal';
+        modal.id = MODAL_ID;
+        modal.setAttribute('popover', 'manual');
+        const move = document.createElement('shugua-subtitles-model');
+        move.className = 'shugua-subtitles-model-move';
+        move.id = MOVE_ID;
+        modal.appendChild(move);
+        getMountParent().appendChild(modal);
+        modalRef = modal;
         if (modalRef) {
             paintModal(modalRef);
             bindDrag(modalRef);
